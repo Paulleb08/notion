@@ -323,7 +323,8 @@ $("ajout").addEventListener("submit", (e) => {
   e.preventDefault();
   const texte = $("note-texte").value.trim();
   if (!texte) return;
-  const note = { id: crypto.randomUUID(), text: texte, cat: $("note-cat").value, due: $("note-date").value || null, done: false, created: new Date().toISOString() };
+  const id = crypto.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2); // certaines WebView n'ont pas randomUUID
+  const note = { id, text: texte, cat: $("note-cat").value, due: $("note-date").value || null, done: false, created: new Date().toISOString() };
   modifier(ajouter(note), "Nouvelle note");
   $("note-texte").value = ""; $("note-date").value = ""; $("note-texte").focus();
 });
@@ -342,7 +343,12 @@ $("form-connexion").addEventListener("submit", async (e) => {
   } catch (err) { etat(err.message, true); }
 });
 
-$("deconnexion").onclick = () => { stock.del("jeton"); location.reload(); };
+// Pas de rechargement de page : dans les apps, la page est chargée depuis l'app elle-même.
+$("deconnexion").onclick = () => {
+  stock.del("jeton"); cfg.jeton = null;
+  for (const id of ["onglets", "deconnexion", "ajout"]) $(id).hidden = true;
+  $("vue").replaceChildren(); $("connexion").hidden = false;
+};
 
 async function rafraichir() {
   if (enCours) return;
@@ -362,6 +368,7 @@ function demarrer() {
 
 window.addEventListener("hashchange", afficher);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && cfg.jeton) rafraichir(); });
+window.addEventListener("focus", () => { if (cfg.jeton) rafraichir(); }); // les apps Mac/Android l'envoient au retour au premier plan
 setInterval(() => { if (ongletActif() === "edt") afficherEdt(); }, 30 * 1000);
 
 if (cfg.jeton && cfg.depot) demarrer(); else $("connexion").hidden = false;

@@ -1,0 +1,86 @@
+# Compile Carnet.dmg (Mac) et Carnet.apk (Android), puis les publie dans la release « carnet ».
+name: Apps
+
+on:
+  push:
+    branches: [claude/admiring-allen-9k3egq]
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node apps/assembler.mjs
+      - name: Carnet.app puis Carnet.dmg
+        run: |
+          set -euo pipefail
+          A=Carnet.app/Contents
+          mkdir -p "$A/MacOS" "$A/Resources" Carnet.iconset dmg
+          # Binaire universel : Mac Apple Silicon et Intel.
+          for arch in arm64 x86_64; do
+            swiftc -O -target "$arch-apple-macos12" apps/mac/main.swift -o "carnet-$arch"
+          done
+          lipo -create carnet-arm64 carnet-x86_64 -output "$A/MacOS/Carnet"
+          cp apps/mac/Info.plist "$A/"
+          cp dist/index.html "$A/Resources/"
+          for s in 16 32 128 256 512; do
+            sips -z $s $s apps/icone.png --out "Carnet.iconset/icon_${s}x${s}.png" >/dev/null
+            sips -z $((s*2)) $((s*2)) apps/icone.png --out "Carnet.iconset/icon_${s}x${s}@2x.png" >/dev/null
+          done
+          iconutil -c icns Carnet.iconset -o "$A/Resources/Carnet.icns"
+          codesign --force --deep --sign - Carnet.app
+          cp -R Carnet.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname Carnet -srcfolder dmg -ov -format UDZO Carnet.dmg
+          lipo -info "$A/MacOS/Carnet"
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: Carnet.dmg }
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node emploi-du-temps.widget/edt.test.mjs
+      - run: node apps/assembler.mjs
+      - name: Carnet.apk (sans Gradle, avec les outils du SDK)
+        working-directory: apps/android
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -1)/android.jar
+          echo "build-tools: $BT / plateforme: $JAR"
+          mkdir -p res/mipmap-xxxhdpi build/assets build/classes build/dex
+          cp ../icone.png res/mipmap-xxxhdpi/ic.png
+          cp ../../dist/index.html build/assets/
+          "$BT/aapt2" compile --dir res -o build/res.zip
+          "$BT/aapt2" link -o build/base.apk -I "$JAR" --manifest AndroidManifest.xml -A build/assets \
+            --min-sdk-version 24 --target-sdk-version 34 \
+            --version-code ${{ github.run_number }} --version-name 1.${{ github.run_number }} build/res.zip
+          javac --release 8 -classpath "$JAR" -d build/classes src/fr/paul/carnet/MainActivity.java
+          "$BT/d8" --release --min-api 24 --lib "$JAR" --output build/dex build/classes/fr/paul/carnet/*.class
+          cp build/base.apk build/unsigned.apk
+          (cd build/dex && zip -q ../unsigned.apk classes.dex)
+          "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
+          # shortcut: nouvelle clé à chaque compilation, donc désinstaller avant une mise à jour ; passer à une clé en secret du dépôt si ça gêne.
+          keytool -genkeypair -keystore build/cle.jks -storepass carnet -keypass carnet -alias carnet \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Carnet" >/dev/null 2>&1
+          "$BT/apksigner" sign --ks build/cle.jks --ks-pass pass:carnet --out ../../Carnet.apk build/aligned.apk
+          "$BT/apksigner" verify ../../Carnet.apk
+          "$BT/aapt2" dump badging ../../Carnet.apk | head -4
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: Carnet.apk }
+
+  release:
+    needs: [mac, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete carnet --cleanup-tag --yes -R "$GITHUB_REPOSITORY" || true
+          gh release create carnet mac/Carnet.dmg android/Carnet.apk -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Carnet" --notes "Carnet.dmg pour le Mac, Carnet.apk pour Android."
